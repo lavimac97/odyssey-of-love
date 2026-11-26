@@ -13,3 +13,5 @@ Open the GitHub Pages link of this repository (Settings → Pages).
 ## Play together online
 Both open the website link → **🤝 Play together online**.
 Fokion: **Create a room** and send the 6-letter code. Lavinia: **Join a room** and type it.
+
+If the connection drops (bad Wi-Fi, a locked phone), the game reconnects by itself. Lavinia can also reload the page and join again with the same code, as long as Fokion's game is still open.

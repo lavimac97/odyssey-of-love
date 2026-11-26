@@ -2439,16 +2439,18 @@ const _enc=new TextEncoder(),_dec=new TextDecoder();
 const mqStr=s=>{const b=_enc.encode(s);return [b.length>>8,b.length&255,...b];};
 const mqLen=n=>{const o=[];do{let d=n%128;n=Math.floor(n/128);if(n>0)d|=128;o.push(d);}while(n>0);return o;};
 function mqPkt(type,head,payload){const pl=payload||new Uint8Array(0);const len=head.length+pl.length,lb=mqLen(len);const out=new Uint8Array(1+lb.length+len);out[0]=type;out.set(lb,1);out.set(head,1+lb.length);out.set(pl,1+lb.length+head.length);return out;}
-function mqConnect(url,clientId,onMsg,onClose){return new Promise((res,rej)=>{let ws;try{ws=new WebSocket(url,["mqtt"]);}catch(e){rej(e);return;}ws.binaryType="arraybuffer";let ok=false,buf=new Uint8Array(0),ping=null;
+function mqConnect(url,clientId,onMsg,onClose){return new Promise((res,rej)=>{let ws;try{ws=new WebSocket(url,["mqtt"]);}catch(e){rej(e);return;}ws.binaryType="arraybuffer";let ok=false,closed=false,buf=new Uint8Array(0),ping=null;
+  const api={url,lastRx:performance.now(),sub:t=>ws.send(mqPkt(0x82,[0,1,...mqStr(t),0])),pub:(t,p)=>{if(ws.readyState===1)ws.send(mqPkt(0x30,mqStr(t),p));},
+    close:()=>{if(closed)return;closed=true;clearInterval(ping);try{ws.close();}catch(e){}if(ok&&onClose)onClose(api);}};
   const to=setTimeout(()=>{if(!ok){try{ws.close();}catch(e){}rej(new Error("timeout"));}},7000);
   ws.onopen=()=>ws.send(mqPkt(0x10,[...mqStr("MQTT"),4,2,0,60,...mqStr(clientId)]));
   ws.onerror=()=>{if(!ok){clearTimeout(to);rej(new Error("ws error"));}};
-  ws.onclose=()=>{clearInterval(ping);if(ok&&onClose)onClose();};
-  ws.onmessage=ev=>{const d=new Uint8Array(ev.data),nb=new Uint8Array(buf.length+d.length);nb.set(buf);nb.set(d,buf.length);buf=nb;
+  ws.onclose=()=>{clearInterval(ping);if(!ok){clearTimeout(to);rej(new Error("closed"));return;}if(!closed){closed=true;if(onClose)onClose(api);}};
+  ws.onmessage=ev=>{api.lastRx=performance.now();const d=new Uint8Array(ev.data),nb=new Uint8Array(buf.length+d.length);nb.set(buf);nb.set(d,buf.length);buf=nb;
     for(;;){if(buf.length<2)break;let mul=1,len=0,i=1,byte;do{if(i>=buf.length)return;byte=buf[i++];len+=(byte&127)*mul;mul*=128;}while(byte&128);if(buf.length<i+len)break;
       const type=buf[0],body=buf.slice(i,i+len);buf=buf.slice(i+len);
       if((type>>4)===2){if(body[1]===0){ok=true;clearTimeout(to);ping=setInterval(()=>{try{ws.send(new Uint8Array([0xC0,0]));}catch(e){}},25000);
-          res({sub:t=>ws.send(mqPkt(0x82,[0,1,...mqStr(t),0])),pub:(t,p)=>{if(ws.readyState===1)ws.send(mqPkt(0x30,mqStr(t),p));},close:()=>{try{ws.close();}catch(e){}}});}else rej(new Error("refused"));}
+          res(api);}else rej(new Error("refused"));}
       else if((type>>4)===3){const tl=(body[0]<<8)|body[1];const topic=_dec.decode(body.slice(2,2+tl));let p=2+tl;if((type>>1)&3)p+=2;onMsg(topic,body.slice(p));}}};});}
 /* encryption with a key derived from the room code */
 async function netKey(code){if(!(window.crypto&&crypto.subtle))return null;const base=await crypto.subtle.importKey("raw",_enc.encode(code),"PBKDF2",false,["deriveKey"]);
@@ -2457,34 +2459,55 @@ async function netTopic(code){let h;if(window.crypto&&crypto.subtle){const d=awa
 async function netSeal(obj){const raw=_enc.encode(JSON.stringify(obj));if(!NET.key){const o=new Uint8Array(raw.length+1);o[0]=0;o.set(raw,1);return o;}
   const iv=crypto.getRandomValues(new Uint8Array(12)),ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},NET.key,raw));const o=new Uint8Array(1+12+ct.length);o[0]=1;o.set(iv,1);o.set(ct,13);return o;}
 async function netOpen(b){if(b[0]===0)return JSON.parse(_dec.decode(b.slice(1)));const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(1,13)},NET.key,b.slice(13));return JSON.parse(_dec.decode(new Uint8Array(pt)));}
-Object.assign(NET,{conn:null,peerSeen:0,evq:[],aq:[],tiles:{},ids:0,code:"",acc:0,
-  emit(ev){if(NET.role==="host"&&NET.peerOK)NET.evq.push(ev);},
-  act(a){if(NET.role==="guest")NET.aq.push(a);},
+/* One-shot messages (screen changes, dialogue, sounds, button presses) are numbered and re-sent in every
+   packet until the other side acknowledges them, so a dropped or out-of-order packet can't desync the two games. */
+Object.assign(NET,{conn:null,conns:[],peerSeen:0,evbuf:[],eid:0,evAck:0,gotE:0,abuf:[],aid:0,aAck:0,gotA:0,tiles:{},ids:0,code:"",acc:0,
+  pending:{},retryAt:{},back:{},
+  emit(ev){if(NET.role!=="host")return;if(ev.ev==="dlg")NET.lastDlg=ev;else if(ev.ev==="dlx")NET.lastDlg=null;
+    if(!NET.peerOK)return;NET.evbuf.push([++NET.eid,ev]);if(NET.evbuf.length>600)NET.evbuf.splice(0,NET.evbuf.length-600);},
+  act(a){if(NET.role!=="guest")return;NET.abuf.push([++NET.aid,a]);if(NET.abuf.length>200)NET.abuf.shift();},
   async send(obj){if(!NET.conns||!NET.conns.length)return;obj.q=++NET.seq;obj.sid=NET.sid;try{const b=await netSeal(obj);for(const c of NET.conns)c.pub(NET.outT,b);}catch(e){}}});
 NET.sid=Math.random().toString(36).slice(2,8);
+const netAckPrune=(arr,id)=>{let n=0;while(n<arr.length&&arr[n][0]<=id)n++;if(n)arr.splice(0,n);};
 function netCode(){const A="ABCDEFGHJKMNPQRSTUVWXYZ23456789";let s="";const r=crypto.getRandomValues(new Uint8Array(6));for(const v of r)s+=A[v%A.length];return s;}
+function netDial(url){NET.pending[url]=1;
+  return mqConnect(url,"odl-"+NET.role+"-"+Math.random().toString(36).slice(2,10),onNetMsg,onNetClose).then(c=>{NET.pending[url]=0;NET.back[url]=0;NET.conns.push(c);c.sub(NET.inT);return c;},
+    e=>{NET.pending[url]=0;NET.back[url]=Math.min(30000,(NET.back[url]||1500)*2);NET.retryAt[url]=performance.now()+NET.back[url];throw e;});}
+/* reconnect any co-op server that dropped, with backoff */
+function netEnsure(){if(!NET.on)return;const now=performance.now();
+  for(const c of [...NET.conns])if(now-c.lastRx>70000)c.close();
+  for(const url of NET_BROKERS){if(NET.pending[url]||NET.conns.some(c=>c.url===url)||(NET.retryAt[url]||0)>now)continue;netDial(url).catch(()=>{});}}
 async function netStart(role,code){NET.role=role;NET.code=code;NET.key=await netKey(code);const top=await netTopic(code);NET.inT=top+(role==="host"?"/g":"/h");NET.outT=top+(role==="host"?"/h":"/g");
-  const tries=await Promise.allSettled(NET_BROKERS.map(url=>mqConnect(url,"odl-"+role+"-"+Math.random().toString(36).slice(2,10),onNetMsg,()=>onNetClose(url)).then(c=>(c.url=url,c))));
-  NET.conns=tries.filter(r=>r.status==="fulfilled").map(r=>r.value);
+  NET.conns=[];NET.pending={};NET.retryAt={};NET.back={};
+  await Promise.allSettled(NET_BROKERS.map(netDial));
   if(!NET.conns.length){NET.role=null;throw new Error("no server");}
-  NET.conn=true;for(const c of NET.conns)c.sub(NET.inT);NET.on=true;NET.seq=0;NET.lastIn=0;document.body.classList.toggle("netguest",role==="guest");document.body.classList.toggle("nethost",role==="host");}
-async function onNetMsg(topic,bytes){let m;try{m=await netOpen(bytes);}catch(e){return;}
-  if(m.sid!==NET.peerSid){NET.peerSid=m.sid;NET.lastIn=0;}if(m.q&&m.q<=NET.lastIn)return;if(m.q)NET.lastIn=m.q;NET.peerSeen=performance.now();
-  if(NET.role==="host")hostRecv(m);else guestRecv(m);}
-function onNetClose(url){if(!NET.on)return;NET.conns=(NET.conns||[]).filter(c=>c.url!==url);if(!NET.conns.length)netLost("The connection to the server closed.");}
-function netLost(msg){if(NET.role==="host"){if(NET.peerOK){NET.peerOK=false;P2=null;banner("Lavinia disconnected","#ffb3b3");netBadge();}}
-  else if(NET.role==="guest"&&NET.on){NET.on=false;$("modal").classList.remove("hidden");$("modalBody").innerHTML=`<h2>Connection lost</h2><p>${msg} Ask Fokion to make a new room, then join again.</p><button id="nlBack">Back to the title</button>`;$("nlBack").onclick=()=>location.reload();}}
-function netBadge(){const b=$("netBadge");if(!b)return;if(!NET.role){b.classList.add("hidden");return;}b.classList.remove("hidden");b.textContent=NET.role==="host"?(NET.peerOK?"🟢 CO-OP: LAVINIA ONLINE":"🟡 WAITING FOR LAVINIA"):"🟢 CO-OP: PLAYING AS LAVINIA";}
+  NET.conn=true;NET.on=true;NET.seq=0;NET.lastIn=0;document.body.classList.toggle("netguest",role==="guest");document.body.classList.toggle("nethost",role==="host");}
+async function onNetMsg(topic,bytes){let m;try{m=await netOpen(bytes);}catch(e){return;}if(!m||!m.sid||m.sid===NET.sid)return;
+  const now=performance.now();let fresh=false;
+  if(m.sid!==NET.peerSid){if(NET.peerSid&&now-NET.peerSeen<3000)return;/* a second copy of the game is talking: stick with the current one */
+    NET.peerSid=m.sid;NET.lastIn=0;fresh=true;}
+  m.stale=!!(m.q&&m.q<=NET.lastIn);if(m.q&&!m.stale)NET.lastIn=m.q;NET.peerSeen=now;
+  if(NET.role==="host")hostRecv(m,fresh);else guestRecv(m,fresh);}
+function onNetClose(c){if(!NET.on)return;NET.conns=NET.conns.filter(x=>x!==c);NET.retryAt[c.url]=performance.now()+1500;}
+function netLost(msg){if(NET.role==="host"){if(NET.peerOK){NET.peerOK=false;NET.evbuf=[];P2=null;banner("Lavinia disconnected","#ffb3b3");netBadge();}}
+  else if(NET.role==="guest"&&NET.on&&!NET.lost){NET.lost=true;netBadge();$("modal").classList.remove("hidden");
+    $("modalBody").innerHTML=`<h2>Connection lost</h2><p>${msg}</p><p class="tgsub small">Trying to reconnect to room <b>${NET.code}</b> by itself… Keep this page open. If Fokion closed his game, he needs to make a new room.</p><button id="nlBack">Back to the title</button>`;
+    $("nlBack").onclick=()=>location.reload();}}
+function netBadge(){const b=$("netBadge");if(!b)return;if(!NET.role){b.classList.add("hidden");return;}b.classList.remove("hidden");b.textContent=NET.role==="host"?(NET.peerOK?"🟢 CO-OP: LAVINIA ONLINE":"🟡 WAITING FOR LAVINIA"):(NET.lost?"🟡 CO-OP: RECONNECTING…":"🟢 CO-OP: PLAYING AS LAVINIA");}
+/* coming back to the tab (e.g. phone unlocked): give the other player a moment and revive the connections */
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState!=="visible"||!NET.on)return;const now=performance.now();
+  NET.peerSeen=Math.max(NET.peerSeen,now-4000);for(const c of [...NET.conns])if(now-c.lastRx>30000)c.close();netEnsure();});
 /* ---------- periodic tick (both roles) ---------- */
-setInterval(()=>{if(!NET.on)return;const now=performance.now();
-  if(NET.role==="host"){if(NET.peerOK&&now-NET.peerSeen>10000)netLost();if(!NET.peerOK)return;NET.send(hostSnapshot());NET.evq=[];}
+let netTicks=0;
+setInterval(()=>{if(!NET.on)return;const now=performance.now();if(++netTicks%12===0)netEnsure();
+  if(NET.role==="host"){if(NET.peerOK&&now-NET.peerSeen>10000)netLost();if(!NET.peerOK)return;NET.send(hostSnapshot());}
   else{if(NET.joined&&now-NET.peerSeen>10000)netLost("Fokion’s game stopped responding.");
     let ix=joy.x,iy=joy.y;if(keys.arrowleft||keys.a)ix=-1;if(keys.arrowright||keys.d)ix=1;if(keys.arrowup||keys.w)iy=-1;if(keys.arrowdown||keys.s)iy=1;
-    NET.send({k:"i",ix:+ix.toFixed(2),iy:+iy.toFixed(2),a:NET.aq,hello:!NET.joined});NET.aq=[];}},1000/12);
+    NET.send({k:"i",ix:+ix.toFixed(2),iy:+iy.toFixed(2),a:NET.abuf.slice(0,60),ea:NET.gotE,hello:!NET.joined});}},1000/12);
 /* ---------- host ---------- */
 const r1=v=>Math.round(v*10)/10;
 function pkP(q){return q?[r1(q.x),r1(q.y),q.fx,q.fy,r1(q.atk),r1(q.spin),r1(q.roll),r1(q.inv),q.hp,q.maxHp,r1(q.walk),r1(q.got),q.got>0?q.gotKey||"key":"",q.hold?1:0,r1(q.chargeT),q.down?1:0,r1(q.downT||0),q.rvx<0?-1:1]:null;}
-function hostSnapshot(){const s={k:"s",e:NET.evq,st:state,chi};
+function hostSnapshot(){const s={k:"s",e:NET.evbuf.slice(0,150),aa:NET.gotA,st:state,chi};
   if(!$("game").classList.contains("hidden")&&staticC){
     s.t=r1(t);s.P=pkP(P);s.Q=pkP(P2);s.F=[r1(feta.x),r1(feta.y),feta.dir,r1(feta.walk)];
     s.E=ents.map(e=>{if(!e._id)e._id=++NET.ids;const o={i:e._id,y:e.type[0],x:r1(e.x),Y:r1(e.y)};
@@ -2500,12 +2523,20 @@ function hostSnapshot(){const s={k:"s",e:NET.evq,st:state,chi};
     s.H=[coins,halva,hasKey?1:0,tokens,P.maxHp,P.dmg];
     if(!NET.tAcc||performance.now()-NET.tAcc>1000){NET.tAcc=performance.now();s.T=NET.tiles;}}
   return s;}
-function hostRecv(m){if(m.k!=="i")return;
-  if(!NET.peerOK){NET.peerOK=true;netBadge();if(!P2)makeP2();if(!$("game").classList.contains("hidden")){P2.x=P.x+24;P2.y=P.y;}banner("Lavinia joined! 💞","#ff8fb1");NET.evq.push({ev:"scr",s:currentScreen(),chi});
-    const w=$("coopWait");if(w)w.innerHTML=`<b>Lavinia joined! 💞</b>`;const sb=$("coopGo");if(sb)sb.disabled=false;}
-  if(!P2)makeP2();P2.inp={ix:clamp(m.ix||0,-1,1),iy:clamp(m.iy||0,-1,1)};
-  for(const a of m.a||[]){if(a==="adv"){if(DLG_NEXT)DLG_NEXT();continue;}if(state!=="play")continue;
-    if(a==="ad")remoteA(true);else if(a==="au")remoteA(false);else if(a==="ro")roll(P2);else if(a==="ha")eatHalva(P2);}}
+/* Lavinia joined, or came back after a dropout or a page reload: bring her game to where Fokion's is */
+function hostJoin(m){NET.peerOK=true;NET.evbuf=[];NET.evAck=NET.eid;NET.gotA=(m.a||[]).reduce((x,[id])=>Math.max(x,id),0);netBadge();
+  if(!P2)makeP2();if(!$("game").classList.contains("hidden")){P2.x=P.x+24;P2.y=P.y;}
+  NET.emit({ev:"scr",s:currentScreen(),chi});if(NET.lastDlg&&!$("dlg").classList.contains("hidden"))NET.emit(NET.lastDlg);
+  banner("Lavinia joined! 💞","#ff8fb1");
+  const w=$("coopWait");if(w)w.innerHTML=`<b>Lavinia joined! 💞</b>`;const sb=$("coopGo");if(sb)sb.disabled=false;}
+function hostRecv(m,fresh){if(m.k!=="i")return;
+  if(fresh||!NET.peerOK)hostJoin(m);
+  if(m.ea>NET.evAck){NET.evAck=m.ea;netAckPrune(NET.evbuf,m.ea);}
+  if(!P2)makeP2();
+  for(const [id,a] of m.a||[]){if(id<=NET.gotA)continue;NET.gotA=id;
+    if(a==="adv"){if(DLG_NEXT)DLG_NEXT();continue;}if(state!=="play")continue;
+    if(a==="ad")remoteA(true);else if(a==="au")remoteA(false);else if(a==="ro")roll(P2);else if(a==="ha")eatHalva(P2);}
+  if(!m.stale)P2.inp={ix:clamp(m.ix||0,-1,1),iy:clamp(m.iy||0,-1,1)};}
 function currentScreen(){return ["title","map","game","ending","together"].find(s=>!$(s).classList.contains("hidden"))||"title";}
 function netHostFrame(){}
 /* host hooks */
@@ -2517,8 +2548,12 @@ function netHostFrame(){}
  const _cb=chooseBlessing;chooseBlessing=function(){NET.emit({ev:"wait",m:"Fokion is choosing a blessing from Olympus…"});return _cb();};}
 /* ---------- guest ---------- */
 const NG={ents:new Map(),snap:null};
-function guestRecv(m){if(m.k!=="s")return;if(!NET.joined){NET.joined=true;netBadge();const w=$("coopWait");if(w)w.innerHTML="<b>Connected! 💞</b> Waiting for Fokion…";}
-  for(const ev of m.e||[])guestEvent(ev);
+function guestRecv(m,fresh){if(m.k!=="s")return;if(fresh){NET.gotE=0;NET.aAck=0;}
+  if(!NET.joined){NET.joined=true;netBadge();const w=$("coopWait");if(w)w.innerHTML="<b>Connected! 💞</b> Waiting for Fokion…";}
+  if(NET.lost){NET.lost=false;netBadge();if($("nlBack"))$("modal").classList.add("hidden");banner("Reconnected 💞","#ff8fb1");}
+  if(m.aa>NET.aAck){NET.aAck=m.aa;netAckPrune(NET.abuf,m.aa);}
+  for(const [id,ev] of m.e||[]){if(id<=NET.gotE)continue;NET.gotE=id;try{guestEvent(ev);}catch(e){console.warn("co-op event",ev,e);}}
+  if(m.stale)return;
   if(m.st)state=m.st==="play"||m.st==="dialog"||m.st==="dead"||m.st==="end"||m.st==="leaving"||m.st==="menu"?m.st:state;
   if(m.P&&!$("game").classList.contains("hidden"))NG.snap=m;}
 function unpkP(q,a,smooth){if(!a)return;const [x,y,fx,fy,atk,spin,roll,inv,hp,maxHp,walk,got,gk,hold,ch,down,downT,rd]=a;
