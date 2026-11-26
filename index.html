@@ -49,7 +49,7 @@ button.sm span{font-size:16px;font-family:system-ui}button.sm b{font-weight:400}
 #hearts img{image-rendering:pixelated}
 #inv{display:flex;gap:10px;font-family:"Press Start 2P",monospace;font-size:10px;align-items:center;color:#fff}
 #inv span{display:flex;align-items:center;gap:3px}
-.tb{pointer-events:auto;position:relative;}#music.off{opacity:.45}#mute,#music,#skipBtn{pointer-events:auto;font-size:14px;padding:4px 6px;background:rgba(20,26,70,.88);color:#fff;border:3px solid #fff;outline:3px solid var(--ink);box-shadow:none}
+.tb{pointer-events:auto;position:relative;}#music.off{opacity:.6}#music.off::after{content:"";position:absolute;left:3px;right:3px;top:50%;height:3px;margin-top:-1px;background:#ff8fb1;transform:rotate(-40deg);pointer-events:none}.musicTog.off{opacity:.8}#mute,#music,#skipBtn{pointer-events:auto;font-size:14px;padding:4px 6px;background:rgba(20,26,70,.88);color:#fff;border:3px solid #fff;outline:3px solid var(--ink);box-shadow:none}
 #bossbar{position:absolute;left:50%;top:calc(env(safe-area-inset-top,0px) + 62px);transform:translateX(-50%);width:min(84vw,330px);z-index:3;text-align:center;pointer-events:none}
 #bossName{font-family:"Press Start 2P",monospace;font-size:9px;color:#fff;text-shadow:2px 2px 0 var(--ink);margin-bottom:4px}
 #bossTrack{height:12px;border:3px solid #fff;outline:3px solid var(--ink);background:#2a2350}
@@ -144,6 +144,7 @@ button.ghost{background:#2a2f6e;color:#fff;box-shadow:inset -4px -4px 0 #141a46,
 .ingr .pad small{font-size:11px;opacity:.7}
 .tabs.two{grid-template-columns:1fr 1fr}.meters .over{background:#c0392b}
 #netBadge{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 4px);z-index:50;font:7px "Press Start 2P",monospace;color:#fff;background:rgba(20,26,70,.9);border:2px solid #fff;padding:4px 8px;pointer-events:none}
+#glitch{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 56px);z-index:90;width:min(92vw,420px);font:13px/1.35 "Pixelify Sans",system-ui,sans-serif;color:#fff;background:rgba(122,22,52,.95);border:3px solid #fff;outline:3px solid var(--ink);padding:8px 10px;cursor:pointer;user-select:text;-webkit-user-select:text}
 .lifeL2{font-family:"Press Start 2P",monospace;font-size:7px;color:#ff8fb1;text-align:center;margin-bottom:2px}
 body.nethost #lifeL::after{content:" FOKION"}
 .roomcode{font:28px "Press Start 2P",monospace;color:var(--sun);text-align:center;letter-spacing:6px;padding:10px;background:#0e0b26;border:3px solid #fff}
@@ -195,14 +196,14 @@ input[type=range]{width:90%;accent-color:#ffd66b;height:28px}
   <div class="subt">A LEGEND OF FARSALA & PRESSANA</div>
   <h1 class="logo">THE ODYSSEY<br>OF LOVE</h1>
   <p>Fokion of Farsala and his loyal dog Feta must cross fields, seas and Roman ruins to win the heart of Lavinia. It won’t be easy.</p>
-  <button id="startBtn" class="blink">PRESS START</button><button id="coopBtn" class="ghost">🤝 Play together online</button><button id="titleTog" class="ghost">♥ Skip straight to our adventures</button>
+  <button id="startBtn" class="blink">PRESS START</button><button id="coopBtn" class="ghost">🤝 Play together online</button><button id="titleTog" class="ghost">♥ Skip straight to our adventures</button><button id="titleMusic" class="ghost musicTog">🎵 Music: on</button>
 </section>
 
 <section id="map" class="screen hidden">
   <div class="panel"><div id="mapTitle"></div><div id="mapSub"></div><div id="mapHint" class="maphint"></div><div class="stats" id="stats"></div></div>
   <div class="panel" style="padding:6px"><canvas id="mapCv" width="320" height="300"></canvas></div>
   <button id="travelBtn" class="primary pulse">GO</button>
-  <div class="maprow"><button id="diffBtn" class="ghost sm"><span>⚙️</span><b>Difficulty</b></button><button id="mapSkip" class="ghost sm"><span>⏭</span><b>Skip this chapter</b></button></div>
+  <div class="maprow"><button id="diffBtn" class="ghost sm"><span>⚙️</span><b>Difficulty</b></button><button id="mapSkip" class="ghost sm"><span>⏭</span><b>Skip this chapter</b></button><button id="mapMusic" class="ghost sm musicTog"><span>🎵</span><b>Music: on</b></button></div>
   <button id="mapTog" class="ghost sm tog"><span>♥</span><b>Skip to our adventures</b></button>
 </section>
 
@@ -447,6 +448,16 @@ const rndi=(a,b)=>a+Math.floor(Math.random()*(b-a+1));
 const pick=a=>a[Math.floor(Math.random()*a.length)];
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+/* ===================== SAFETY NET: report a glitch instead of freezing ===================== */
+let glitchT=0;
+function glitch(where,err){try{console.error("Odyssey glitch ("+where+")",err);const now=performance.now();if(now-glitchT<6000)return;glitchT=now;
+  let el=$("glitch");if(!el){el=document.createElement("div");el.id="glitch";el.title="Tap to hide";el.onclick=()=>el.classList.add("hidden");document.body.appendChild(el);}
+  let st="";try{st=state;}catch(e){}
+  const msg=String(err&&err.message||err||"unknown").slice(0,140),line=String(err&&err.stack||"").split("\n").find(l=>/:\d+:\d+\)?\s*$/.test(l))||"",loc=(line.match(/:(\d+:\d+)\)?\s*$/)||[])[1]||"";
+  el.textContent=`⚠️ A small glitch, but the game kept going. If something looks stuck, send a screenshot of this: ${msg}${loc?" @"+loc:""} (${where}${st?", "+st:""})`;
+  el.classList.remove("hidden");clearTimeout(el._t);el._t=setTimeout(()=>el.classList.add("hidden"),9000);}catch(e){}}
+addEventListener("error",e=>glitch("error",e.error||e.message));
+addEventListener("unhandledrejection",e=>glitch("promise",e.reason));
 function show(id){if(NET.role==="host")NET.emit({ev:"scr",s:id,chi});["title","map","game","ending","together"].forEach(s=>$(s).classList.toggle("hidden",s!==id));}
 buildChars();buildMonsters();buildItems();
 const TILESETS=THEME.map(buildTiles);
@@ -458,6 +469,7 @@ function tone(f,d,type="square",vol=.06,slide=0,delay=0){if(!AC||muted)return;co
   g.gain.setValueAtTime(vol,t0);g.gain.exponentialRampToValueAtTime(.0001,t0+d);o.connect(g);g.connect(AC.destination);o.start(t0);o.stop(t0+d+.02);}
 /* ===================== MUSIC (original chiptune loops) ===================== */
 let musicOn=true,curTrack=null,musTimer=null,musStep=0,musNext=0,musGain=null,noiseBuf=null;
+try{musicOn=localStorage.getItem("odyssey-music")!=="off";}catch(e){}/* remembers the Music on/off choice on this device */
 const NOTE=n=>{const m=/^([A-G])(#|b)?(\d)$/.exec(n);if(!m)return 0;const base={C:0,D:2,E:4,F:5,G:7,A:9,B:11}[m[1]]+(m[2]==="#"?1:m[2]==="b"?-1:0);return 440*Math.pow(2,(base+(+m[3]+1)*12-69)/12);};
 const seq=s=>s.trim().split(/\s+/);
 const TRACKS={
@@ -691,9 +703,17 @@ $("btnA").addEventListener("pointerup",e=>{e.preventDefault();releaseA();});$("b
 $("btnR").addEventListener("pointerdown",e=>{e.preventDefault();audio();if(state==="play")roll();});
 $("btnH").addEventListener("pointerdown",e=>{e.preventDefault();audio();if(state==="play")eatHalva();});
 function toggleMute(){muted=!muted;$("mute").textContent=muted?"🔇":"🔊";if(!muted&&AC)musNext=AC.currentTime+.1;}
-function toggleMusic(){musicOn=!musicOn;$("music").classList.toggle("off",!musicOn);if(musicOn&&AC)musNext=AC.currentTime+.1;}
+/* Music on/off: one setting, shown on the title screen, the world map, the Together hub and the in-game 🎵 button */
+function syncMusicUI(){const b=$("music");if(b){b.classList.toggle("off",!musicOn);b.setAttribute("aria-pressed",String(musicOn));b.setAttribute("aria-label",musicOn?"Music on, tap to turn it off":"Music off, tap to turn it on");}
+  document.querySelectorAll(".musicTog").forEach(el=>{const lab=musicOn?"Music: on":"Music: off",s=el.querySelector("span"),bb=el.querySelector("b");
+    if(s&&bb)bb.textContent=lab;else el.textContent="🎵 "+lab;el.classList.toggle("off",!musicOn);el.setAttribute("aria-pressed",String(musicOn));});}
+function setMusic(on){musicOn=on;try{localStorage.setItem("odyssey-music",on?"on":"off");}catch(e){}if(musicOn&&AC)musNext=AC.currentTime+.1;syncMusicUI();}
+function toggleMusic(){setMusic(!musicOn);}
 $("mute").addEventListener("click",()=>{audio();toggleMute();});$("music").addEventListener("click",()=>{audio();toggleMusic();});
-addEventListener("keydown",e=>{const k=e.key.toLowerCase();if(k==="m")toggleMute();if(k==="n")toggleMusic();});
+document.addEventListener("click",e=>{if(e.target.closest&&e.target.closest(".musicTog")){audio();toggleMusic();}});
+/* M / N shortcuts, but not while typing (room codes can contain M and N) */
+addEventListener("keydown",e=>{if(e.target&&/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))return;const k=e.key.toLowerCase();if(k==="m")toggleMute();if(k==="n")toggleMusic();});
+syncMusicUI();
 
 /* ===================== FX ===================== */
 function txt(s,x,y,c="#fff",size=10){NET.emit({ev:"txt",s,x:Math.round(x),y:Math.round(y),c,size});texts.push({s,x,y,c,size,t:0,life:1});}
@@ -869,7 +889,9 @@ function chooseBlessing(){
   return new Promise(res=>{$("modalBody").querySelectorAll("button").forEach(btn=>btn.onclick=()=>{removeEventListener("keydown",kh);
     const b=opts[+btn.dataset.b];$("modalBody").innerHTML="";b.f();blessings.push(b.ic);$("modal").classList.add("hidden");state="play";sparkle(P.x,P.y-10,14);SFX.key();res(b);});});
 }
-async function die(){
+/* if anything in the faint sequence breaks, get the players back on their feet instead of leaving the world paused */
+async function die(){try{await dieSeq();}catch(e){glitch("faint",e);$("dlg").classList.add("hidden");DLG_NEXT=null;P.hp=Math.max(P.hp,P.maxHp||6);P.inv=1.5;P.down=false;if(P2){P2.down=false;P2.hp=Math.max(P2.hp,1);}state="play";}}
+async function dieSeq(){
   state="dead";deaths++;burst(P.x,P.y,["#ffffff","#ffd66b"],12,90,3);banner("ΩΧ! FAINTED…","#ffb3b3");
   await wait(1300);
   await dialogue([["Feta","*licks your whole face* Σήκω πάνω! Έλα, Φωκίωνα!"],...(deaths>=2?[["Feta","If this part is too hard, tap ⏭ at the top to skip ahead. I won’t tell anyone. Γαβ."]]:[]),["Feta",pick(["Odysseus took ten years to get home. You can take one more try.","Tip: ROLL 💨 through attacks, you can’t be hit mid-roll.","Tip: hold ⚔️ to charge a spin attack. It deals double damage.","Tip: watch the red circles. Step out before they flash!","Tip: your sword can knock projectiles out of the air."])]]);
@@ -1084,13 +1106,13 @@ const _fc=new Map();function flipCache(im){let f=_fc.get(im);if(!f){f=flipX(im);
 /* ===================== LOOP ===================== */
 let last=0,lowHpBeep=0;
 function loop(ts){
+  requestAnimationFrame(loop);/* scheduled first: an error in this frame can never stop the next one (that used to freeze the game for good) */
   const dt=Math.min(.033,(ts-last)/1000||0);last=ts;
   if(!$("game").classList.contains("hidden")){
-    if(NET.role==="guest"){netGuestFrame(dt);tickFx(dt);}else if(state==="play"){update(dt);if(NET.role==="host")netHostFrame(dt);}else{t+=dt;tickFx(dt);P.got=Math.max(0,P.got-dt);if(NET.role==="host")netHostFrame(dt);}
-    draw();hud();
+    try{if(NET.role==="guest"){netGuestFrame(dt);tickFx(dt);}else if(state==="play"){update(dt);if(NET.role==="host")netHostFrame(dt);}else{t+=dt;tickFx(dt);P.got=Math.max(0,P.got-dt);if(NET.role==="host")netHostFrame(dt);}}catch(e){glitch("update",e);}
+    try{draw();hud();}catch(e){for(let i=0;i<6;i++)ctx.restore();ctx.globalAlpha=1;glitch("draw",e);}
     if(state==="play"&&P.hp<=2){lowHpBeep-=dt;if(lowHpBeep<=0){lowHpBeep=.9;tone(880,.05,"square",.02);}}
   }
-  requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 
@@ -2318,8 +2340,8 @@ function openHub(){
     <div class="scene"><canvas class="hic mapc" id="wmap"></canvas><div class="fact hidden" id="pinCard"></div></div>
     <p class="tgsub small">${TG.done.size}/${ACTS.length} adventures done ${next?`· next up: ${next.ic} ${next.t}`:"· all done! ♥"}</p>
     <div class="chips">${ACTS.map(a=>`<button class="chip ${TG.done.has(a.id)?"done":""}" data-a="${a.id}">${a.ic} ${a.t.split(" · ")[0]}</button>`).join("")}</div>
-    <button id="hubBack">💌 Read the love letter</button></div>`);
-  $("hubBack").onclick=()=>{SFX.key();openLetter();};
+    <button id="hubBack">💌 Read the love letter</button><button class="ghost musicTog" id="hubMusic">🎵 Music: on</button></div>`);
+  $("hubBack").onclick=()=>{SFX.key();openLetter();};syncMusicUI();
   tg().querySelectorAll(".chip").forEach(b=>b.onclick=()=>travel(PINS.find(p=>p.id===b.dataset.a)));
   HUB.labels=null;if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>{HUB.labels=null;});
   const c=$("wmap");
